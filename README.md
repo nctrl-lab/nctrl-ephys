@@ -136,6 +136,11 @@ trial
 spike.plot() # this will generate an interactive raster and PSTH figure to browse the data.
 ```
 
+9. Free up disk space once you are done with the session, curation included
+    - `ephys clean` removes the phy cache and Kilosort's preprocessed copy of the data (see [Removing Kilosort and phy caches](#removing-kilosort-and-phy-caches)).
+    - `ephys zip` compresses the raw `.bin` files losslessly (see [Compressing raw data](#compressing-raw-data)).
+    - Run `ephys unzip` to work on the session again. CatGT, Kilosort, phy (raw traces and waveforms), `ephys saveks` and the readers in this package (`read_analog`, `read_digital`, `Kilosort`) all read the `.bin`.
+
 ## Pipeline for BMI data
 1. Record BMI data
 2. Run `ephys bmi` to merge the BMI data into a binary file to run Kilosort.
@@ -267,6 +272,30 @@ ephys runks --path /path/to/data
 ```bash
 ephys saveks --path /path/to/data
 ```
+
+#### Compressing raw data
+```bash
+ephys zip --path /path/to/data
+ephys unzip --path /path/to/data
+```
+- `ephys zip` compresses SpikeGLX `.bin` files (`ap`, `lf`, `nidq`, `obx`) losslessly with [mtscomp](https://github.com/int-brain-lab/mtscomp), which reports about 3x for Neuropixels recordings.
+    - `x.ap.bin` becomes `x.ap.cbin` (data) and `x.ap.ch` (header). `x.ap.meta` is kept as it is.
+    - IBL's `spikeglx.Reader` reads the `.cbin` directly.
+- **The `.bin` is removed** once mtscomp has decompressed the `.cbin`, matched it against the `.bin` sample by sample, and the output is flushed to disk. Add `--keep` to keep it.
+- `ephys unzip` restores the `.bin`, and removes the `.cbin` and `.ch` once the restored file matches the SHA-1 of the original, which the `.ch` records. Add `--keep` to keep them.
+- Existing outputs are not overwritten without asking. Outputs are written under a `.tmp` name and renamed only when complete, so an interrupted run never leaves a partial `.cbin` or `.bin`, and the input is untouched. Ctrl-C also removes the `.tmp` files.
+- Only the `.bin` is read by CatGT, Kilosort, phy (`dat_path` in `params.py`, for raw traces and waveforms), `ephys saveks` and this package's readers. So zip a session once you are done with it, and `ephys unzip` it to work on it again.
+- A `.bin` whose size differs from `fileSizeBytes` in its `.meta` is skipped, since it may still be being copied.
+- Files straight from SpikeGLX carry a SHA-1 in their `.meta`. `ephys zip` warns when a `.bin` no longer matches it, which means the file changed after recording (a bad copy, for example). CatGT output carries no hash, so it is not checked.
+
+#### Removing Kilosort and phy caches
+```bash
+ephys clean --path /path/to/data
+```
+- This lists the phy caches (`.phy` folders next to `params.py`) and Kilosort's preprocessed copies of the data (`temp_wh.dat`, as large as the raw data) with their sizes, and removes the ones you select.
+- phy rebuilds `.phy` the next time it opens the dataset.
+- A `temp_wh.dat` that `params.py` points phy at (Kilosort4 with `save_preprocessed_copy`) is listed but not selected, because phy reads the raw traces and waveforms from it.
+- Sorting and curation results (`*.npy`, `*.tsv`, `params.py`), `rez.mat` and logs are never touched.
 
 ### Python API
 You can also use the functionalities provided by `nctrl-ephys` directly in your Python scripts. Check the [example.ipynb](notebooks/example.ipynb) for more details.

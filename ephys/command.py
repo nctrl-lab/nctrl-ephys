@@ -138,3 +138,26 @@ def s2p(path, fs, neucoeff):
     suite2p = Suite2p(path, fs=fs, neucoeff=neucoeff)
     print(suite2p)
     suite2p.save()
+
+@main.command('zip')
+@click.option('--path', type=click.Path(exists=True), default=None)
+@click.option('--keep', is_flag=True, help='Keep each .bin, which is otherwise removed once its .cbin is verified')
+def zip_(path, keep):
+    """Compress SpikeGLX .bin files into .cbin/.ch with mtscomp."""
+    from .archive import zip_bin
+    zip_bin(path, keep=keep)
+
+@main.command()
+@click.option('--path', type=click.Path(exists=True), default=None)
+@click.option('--keep', is_flag=True, help='Keep each .cbin/.ch, which is otherwise removed once its .bin is verified')
+def unzip(path, keep):
+    """Restore .bin files from mtscomp .cbin/.ch."""
+    from .archive import unzip_bin
+    unzip_bin(path, keep=keep)
+
+@main.command()
+@click.option('--path', type=click.Path(exists=True), default=None)
+def clean(path):
+    """Remove the phy cache (.phy) and Kilosort's temp_wh.dat."""
+    from .archive import clean_cache
+    clean_cache(path)

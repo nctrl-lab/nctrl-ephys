@@ -19,7 +19,8 @@ dependencies = [
     "click",
     "npTDMS",
     "brainrender",
-    "h5py >= 3.13"
+    "h5py >= 3.13",
+    "mtscomp >= 1.0"
 ]
 dynamic = ["version"]
 [tool.setuptools_scm]
