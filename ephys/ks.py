@@ -141,8 +141,11 @@ class Kilosort():
         cluster_good (ndarray): Array of 'good' cluster IDs.
         cluster_template_id (ndarray): Array of template IDs for each cluster.
         n_unit (int): Number of units (clusters).
-        time (ndarray): Array of spike times in seconds.
-        frame (ndarray): Array of spike times in samples.
+        time (ndarray): Array of spike times in seconds. On the probe clock at first, and the
+            synced time on the NIDQ or OBX clock once load_nidq or load_obx has run.
+        time_imec (ndarray): Array of the original spike times in seconds, on the probe clock.
+            Set by load_nidq or load_obx, when 'time' becomes the synced time.
+        frame (ndarray): Array of spike times in samples of the probe.
         firing_rate (list): List of firing rates for each unit.
         position (ndarray): Array of median spike positions for each unit.
         waveform (ndarray): Array of mean template waveforms for each unit.
@@ -164,7 +167,8 @@ class Kilosort():
         load_metrics(self): Calculate various metrics for each unit.
         save_metrics(self): Save calculated metrics to a file.
         load_sync(self): Load synchronization data.
-        load_nidq(self, path=None): Load NIDQ data.
+        load_nidq(self, path=None, sync_chan=None): Load NIDQ data and align the spike times to the NIDQ clock.
+        load_obx(self, path=None, use_digital=True, analog_threshold=2.8, sync_chan=None): Load OBX data and align the spike times to the OBX clock.
         save(self, path=None): Save processed data to a file.
         plot(self, idx=0, xscale=1, yscale=1): Plot waveforms for a given unit.
     """
@@ -770,53 +774,116 @@ class Kilosort():
         else:
             self.sync.update(sync)
 
-    def load_nidq(self, path=None):
+    def _align(self, digital, stream, sync_chan):
+        """
+        Align the spike times to the clock of a reference stream (NIDQ or OBX).
+
+        The sync wave is read from a digital input of the reference stream and matched to
+        the one the probe recorded. The spike times ('time') are then moved onto the
+        reference clock, which every probe of a recording shares, and the events of the
+        reference stream keep their own times. The original spike times on the probe clock
+        are kept in 'time_imec'. 'frame' stays in probe samples, because it indexes the raw
+        data file.
+
+        Args:
+            digital (DataFrame): Digital events of the reference stream, from read_digital.
+            stream (str): Name of the reference stream, 'nidq' or 'obx'.
+            sync_chan (int): Digital channel of the reference stream that carries the sync wave.
+
+        Raises:
+            ValueError: If the channel does not carry the sync wave that the probe recorded.
+        """
+        if self.sync is None or 'time_imec' not in self.sync:
+            self.load_sync()
+        if self.sync is None or len(self.sync['time_imec']) < 2:
+            raise ValueError(f"No sync pulses found in {self.data_file_path}")
+        pulse_imec = self.sync['time_imec']
+
+        df_sync = digital[(digital['chan'] == sync_chan) & (digital['type'] == 1)]
+        pulse_ref = df_sync['time'].values
+
+        # A channel counts as the sync wave only if it repeats what the probe recorded. Any
+        # other pulse train still rises with time, so the regression alone would accept it.
+        n_ref, n_imec = len(pulse_ref), len(pulse_imec)
+        period_ref = np.median(np.diff(pulse_ref)) if n_ref >= 2 else np.nan
+        period_imec = np.median(np.diff(pulse_imec))
+        if not (abs(n_ref - n_imec) <= max(2, 0.01 * n_imec)
+                and abs(period_ref - period_imec) <= 0.01 * period_imec):
+            counts = digital[digital['type'] == 1].groupby('chan').size().to_dict()
+            raise ValueError(
+                f"Channel {sync_chan} of the {stream} stream does not carry the sync wave. "
+                f"It has {n_ref} pulses (period {period_ref:.3f} s), and the probe recorded "
+                f"{n_imec} (period {period_imec:.3f} s). Pulses per channel: {counts}. "
+                f"Set sync_chan (--sync_chan) to the digital input that the sync wave is wired to."
+            )
+
+        self.sync.update({f'{key}_{stream}': df_sync[key].values for key in ['time', 'frame', 'type']})
+        self.sync[f'chan_{stream}'] = sync_chan
+        self.sync['reference'] = stream
+
+        # sync() pairs the two trains from their first pulses. The streams of a run start
+        # together, so a train that begins a period late has missed the first pulse, and
+        # the other train drops it too.
+        lag = int(round((pulse_ref[0] - pulse_imec[0]) / period_imec))
+
+        tprint(f"Aligning spike times to the {stream} clock (sync channel {sync_chan})")
+        to_ref = sync(pulse_imec[max(lag, 0):], pulse_ref[max(-lag, 0):])
+
+        # 'time' is the synced time on the reference clock, whichever stream that is, and
+        # 'time_imec' is the original time on the probe clock.
+        time_imec = np.empty(len(self.frame), dtype=object)
+        time = np.empty(len(self.frame), dtype=object)
+        for i, frame in enumerate(self.frame):
+            time_imec[i] = np.asarray(frame, dtype=np.float64) / self.sample_rate
+            time[i] = to_ref(time_imec[i])
+        self.time_imec = time_imec
+        self.time = time
+
+    def load_nidq(self, path=None, sync_chan=None):
         """
         Load National Instruments Data Acquisition (NIDQ) data.
 
-        This method reads digital data from the NIDQ file, processes it, and stores
-        the results in the 'nidq' and 'sync' attributes.
+        This method reads digital data from the NIDQ file, stores the events in the 'nidq'
+        attribute, and aligns the spike times to the NIDQ clock.
 
         Args:
             path (str, optional): Path to the NIDQ file. If not provided, the method
                                   attempts to find the file automatically.
+            sync_chan (int, optional): Digital input channel that carries the sync wave.
+                                       Default is 0.
 
         Returns:
             None
 
         Side effects:
-            - Updates self.nidq with NIDQ data
+            - Updates self.nidq with NIDQ data (the sync channel is left out)
             - Updates self.sync with synchronization data from NIDQ
-            - Calculates and stores IMEC time for NIDQ data
+            - Moves the spike times (self.time) onto the NIDQ clock, and keeps the original
+              times in self.time_imec
         """
         nidq_fn = path if path and os.path.isfile(path) else finder(os.path.dirname(os.path.dirname(self.data_file_path)), 'nidq.bin$') or finder(pattern='nidq.bin$')
-        
+
         if not nidq_fn:
             tprint("Could not find a NIDQ file")
             return
 
+        if sync_chan is None:
+            sync_chan = 0
+
         tprint(f"Loading nidq data from {nidq_fn}")
         data_nidq = read_digital(nidq_fn)
-        
-        df_nidq = data_nidq[data_nidq['chan'] > 0]
-        df_sync = data_nidq[(data_nidq['chan'] == 0) & (data_nidq['type'] == 1)]
 
+        self._align(data_nidq, 'nidq', sync_chan)
+
+        df_nidq = data_nidq[data_nidq['chan'] != sync_chan]
         self.nidq = {key: df_nidq[key].values for key in ['time', 'frame', 'chan', 'type']}
-        data_sync = {f'{key}_nidq': df_sync[key].values for key in ['time', 'frame', 'type']}
 
-        if self.sync is None:
-            self.sync = data_sync
-        else:
-            self.sync.update(data_sync)
-        
-        self.nidq['time_imec'] = sync(self.sync['time_nidq'], self.sync['time_imec'])(self.nidq['time'])
-
-    def load_obx(self, path=None, use_digital=True, analog_threshold=2.8):
+    def load_obx(self, path=None, use_digital=True, analog_threshold=2.8, sync_chan=None):
         """
         Load OneBox (OBX) data.
 
-        This method reads digital data from the OBX file, processes it, and stores
-        the results in the 'obx' and 'sync' attributes.
+        This method reads digital data from the OBX file, stores the events in the 'obx'
+        attribute, and aligns the spike times to the OBX clock.
 
         Args:
             path (str, optional): Path to the OBX file. If not provided, the method
@@ -824,6 +891,12 @@ class Kilosort():
             use_digital (bool, optional): Whether to use digital data. If False, the method
                                           will use analog data.
             analog_threshold (float, optional): Threshold for analog data.
+            sync_chan (int, optional): Digital input channel that carries the sync wave.
+                                       Default is 0. The sync bit that SpikeGLX adds on its
+                                       own (bit 6 of the SY word) comes after the 16 bits of
+                                       the digital inputs, which makes it channel 22. A file
+                                       saved without digital inputs holds the SY word alone,
+                                       and the default is then that bit (channel 6).
 
         Returns:
             None
@@ -837,17 +910,14 @@ class Kilosort():
 
         # load digital data
         meta_obx = read_meta(obx_fn)
-        if meta_obx['acqXaDwSy']['DW'] == 0:
+        n_dw = meta_obx['snsXaDwSy']['DW']
+        if n_dw == 0:
             use_digital = False
 
         digital_obx = read_digital(obx_fn)
-        sync_channel = 6 if meta_obx['acqXaDwSy']['DW'] == 0 else 22
-        df_sync = digital_obx[(digital_obx['chan'] == sync_channel) & (digital_obx['type'] == 1)]
-        data_sync = {f'{key}_obx': df_sync[key].values for key in ['time', 'frame', 'type']}
-        if self.sync is None:
-            self.sync = data_sync
-        else:
-            self.sync.update(data_sync)
+        if sync_chan is None:
+            sync_chan = 0 if n_dw > 0 else 6
+        self._align(digital_obx, 'obx', sync_chan)
 
         # load analog data
         if use_digital:
@@ -865,9 +935,6 @@ class Kilosort():
                 'chan': event_id,
                 'type': event_type
             })
-
-        # calculate IMEC time
-        self.obx['time_imec'] = sync(self.sync['time_obx'], self.sync['time_imec'])(self.obx['time'])
 
     def save(self, path=None, session=False):
         """
@@ -905,6 +972,11 @@ class Kilosort():
             'data_file_path': self.data_file_path,
             'sample_rate': self.sample_rate,
         }
+
+        if hasattr(self, 'time_imec'):
+            spike.update({
+                'time_imec': self.time_imec,
+            })
 
         if hasattr(self, 'position'):
             spike.update({

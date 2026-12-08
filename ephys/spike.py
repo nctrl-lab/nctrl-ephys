@@ -141,16 +141,22 @@ class Spike:
         if not hasattr(self, "nidq"):
             return None
 
-        chans = np.unique(self.nidq.chan.values)
-        types = np.unique(self.nidq.type.values)
+        nidq = pd.DataFrame(self.nidq)
+        chans = np.unique(nidq.chan.values)
+        types = np.unique(nidq.type.values)
+
+        # Spike times are on the NIDQ clock, so the event times are used as they are. Files
+        # saved before that change keep the spikes on the probe clock, and carry the event
+        # times on that clock in 'time_imec'.
+        time_col = "time_imec" if "time_imec" in nidq else "time"
 
         time_nidq = {}
         for chan in chans:
             for type in types:
-                temp = self.nidq.query(f"chan == {chan} and type == {type}")
+                temp = nidq.query(f"chan == {chan} and type == {type}")
                 if temp.empty:
                     continue
-                time_nidq[f"{chan}_{type}"] = temp["time_imec"].values
+                time_nidq[f"{chan}_{type}"] = temp[time_col].values
 
         return time_nidq
 
@@ -1051,7 +1057,7 @@ if __name__ == "__main__":
     # spike.plot()
 
     # plot raster and psth
-    # time_event = spike.nidq.query('chan == 5 and type == 1')['time_imec'].values
+    # time_event = spike.nidq['time'][(spike.nidq['chan'] == 5) & (spike.nidq['type'] == 1)]
     # plot_tagging(spike.spike['time'], time_event)
     # plt.show()
 

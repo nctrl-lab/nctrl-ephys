@@ -65,7 +65,8 @@ def metric(path):
 @click.option('--mua', is_flag=True)
 @click.option('--obx', is_flag=True)
 @click.option('--session', is_flag=True)
-def saveks(path, metric, bmi, all, mua, obx, session):
+@click.option('--sync_chan', type=int, default=None, help='Digital input channel of the NI or OneBox stream that carries the sync pulses (default: 0)')
+def saveks(path, metric, bmi, all, mua, obx, session, sync_chan):
     from .utils import finder
     from .ks import Kilosort
     
@@ -82,9 +83,9 @@ def saveks(path, metric, bmi, all, mua, obx, session):
     if not bmi:
         ks.load_sync()
         if obx:
-            ks.load_obx()
+            ks.load_obx(sync_chan=sync_chan)
         else:
-            ks.load_nidq()
+            ks.load_nidq(sync_chan=sync_chan)
     
     if metric:
         ks.save_metrics()

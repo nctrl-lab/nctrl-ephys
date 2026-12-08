@@ -29,8 +29,9 @@ pip install git+https://github.com/nctrl-lab/nctrl-ephys.git
 5. Run phy to curate the Kilosort results (`conda activate phy2`)
 6. Save the results (`ephys saveks`)
     - This will also extract sync and event times data from SpikeGLX files.
-    - The final output will be a `.mat` file that includes the spike, sync, and event times (from the NIDQ file).
-    - NIDQ time will be synced with the spike data.
+    - The final output will be a `.mat` file that includes the spike, sync, and event times (from the NIDQ file, or from the OneBox file with `--obx`).
+    - Spike times are aligned to the NIDQ or OneBox clock, so the units of every probe in a recording share one clock with the events. Event times are kept as recorded (see [Saving Kilosort Results](#saving-kilosort-results)).
+    - The sync pulses are read from digital input 0 of the NIDQ or OneBox stream. If the sync wave is wired to another input, pass it with `ephys saveks --sync_chan 3`.
     - If you would like to save all the units, run `ephys saveks --all`.
     - If you would like to save the good and mua units, run `ephys saveks --mua`.
     - If you would like to save metrics, run `ephys saveks --metric`.
@@ -78,6 +79,7 @@ spike
     meta:
     n_channel: 384
     sample_rate: 29999.872727272726
+    time_imec: (12,)
     waveform_raw: (12, 61, 14)
     Vpp_raw: (12,)
 sync
@@ -87,12 +89,12 @@ sync
     time_nidq: (407,)
     frame_nidq: (407,)
     type_nidq: (407,)
+    chan_nidq: 0
 nidq
     time: (408,)
     frame: (408,)
     chan: (408,)
     type: (408,)
-    time_imec: (408,)
 vr
     timeSecs: (29738,)
     frame: (29738,)
@@ -273,6 +275,19 @@ ephys runks --path /path/to/data
 ephys saveks --path /path/to/data
 ```
 
+- `spike.time` is the synced spike time, on the clock of the NIDQ stream, or of the OneBox stream with `--obx`. The name is the same for both streams. Every probe of a recording is aligned to that one stream, so units from several probes can be compared directly, and with the events in `nidq.time` or `obx.time`.
+- `spike.time_imec` is the original spike time on the clock of the probe, and `spike.frame` is the same in samples of the probe.
+- The sync wave is read from a digital input of the NIDQ or OneBox stream, and from bit 6 of the SY word of the probe. Wire the sync wave to digital input 0, or name the input you used.
+
+```bash
+ephys saveks --obx --sync_chan 3
+```
+
+- The sync bit that SpikeGLX adds to the OneBox stream on its own (channel 22, bit 6 of the SY word that follows the 16 digital inputs) can differ from the wired pulses, so it is no longer the default. Use `--sync_chan 22` for a recording that has no wired sync.
+- The command stops without saving when the chosen channel does not repeat the sync wave of the probe (pulse count and period). The error lists the pulse count of every channel, which shows where the sync wave is.
+- `sync.reference` (`nidq` or `obx`) and `sync.chan_nidq` or `sync.chan_obx` record the clock and the channel that were used.
+- Files saved before this change hold the spike times on the probe clock, and the event times on that clock in `nidq.time_imec` or `obx.time_imec`. Run `ephys saveks` again to update them.
+
 #### Compressing raw data
 ```bash
 ephys zip --path /path/to/data
@@ -350,7 +365,8 @@ spike = Spike(path)
 
 # plot raster and psth
 time_spike = spike.spike['time'][0]
-time_event = spike.nidq.query('chan == 2 and type == 1')['time_imec'].values
+nidq = spike.nidq
+time_event = nidq['time'][(nidq['chan'] == 2) & (nidq['type'] == 1)]
 plot_raster_psth(time_spike, time_event)
 plt.show()
 ```
