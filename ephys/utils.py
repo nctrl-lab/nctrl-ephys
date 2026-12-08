@@ -187,6 +187,18 @@ def file_reorder(file_list):
     return app.output
 
 
+def _none_to_empty(obj):
+    import numpy as np
+
+    if obj is None:
+        return np.array([])
+    if isinstance(obj, dict):
+        return {k: _none_to_empty(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return type(obj)(_none_to_empty(v) for v in obj)
+    return obj
+
+
 def savemat_safe(fn, data):
     import scipy.io as sio
 
@@ -215,7 +227,8 @@ def savemat_safe(fn, data):
 
     # merge data
     data_old.update(data)
-    sio.savemat(fn, data_old, oned_as="column")
+    data_old = _none_to_empty(data_old)
+    sio.savemat(fn, data_old, oned_as="column", long_field_names=True)
 
 
 def sync(time_a, time_b, threshold=0.010):

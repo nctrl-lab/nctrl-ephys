@@ -201,7 +201,7 @@ class Kilosort():
         else:
             raise ValueError(f"No ap.bin file found in {path} or its parent directory")
 
-        self.session = path.split(os.path.sep)[-2]
+        self.session = os.path.abspath(path).split(os.path.sep)[-2]
         self.sync = None
         self.nidq = None
 
@@ -930,7 +930,7 @@ class Kilosort():
         if self.nidq:
             data['nidq'] = self.nidq
         if hasattr(self, 'obx'):
-            data['obx'] = self.obx
+            data['obx'] = {col: self.obx[col].to_numpy() for col in self.obx.columns}
         
         if session:
             fns = finder(path, 'imec\.ap\.csv$', multiple=True)
